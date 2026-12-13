@@ -1,0 +1,17 @@
+data/
+checkpoints/
+figures/
+logs/
+*.pt
+*.pth
+*.npy
+*.npz
+*.log
+.venv/
+venv/
+.env*
+.DS_Store
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.vscode/
