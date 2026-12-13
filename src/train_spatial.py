@@ -1,26 +1,20 @@
-"""
-在空间特征（512 x 8 x 8）上训练 head：先用 1x1 卷积把通道压到 32，
-保留 8 x 8 的位置结构，展平后再接全连接。NUM_MODES = 1 为单轨迹，> 1 为多轨迹。
-
-在项目根目录（traj-prediction/）下运行：
-    python src/train_spatial.py
-"""
+"""Compress spatial features with a 1x1 convolution before predicting residual paths."""
 import os
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-# ---------------- 实验设置：每次只改这里 ----------------
+# Spatial ablation settings.
 RUN_NAME = 'S5'
 NUM_MODES = 5
-REDUCED_CHANNELS = 8       # 1x1 卷积后的通道数
-NORMALIZE_STATES = False    # 第二个实验再打开：把状态标准化后再送进网络
+REDUCED_CHANNELS = 8       # Output channels of the pointwise convolution.
+NORMALIZE_STATES = False    # Optionally standardize motion inputs.
 LR = 1e-3
 EPOCHS = 20
 BATCH_SIZE = 16
 SEED = 0
-ACC_LIMIT = 8.0             # 和之前一样截断异常的状态值
+ACC_LIMIT = 8.0             # Clip acceleration outliers in m/s².
 YAW_LIMIT = 1.0
 DROPOUT = 0.3
 WEIGHT_DECAY = 1e-4
@@ -42,18 +36,18 @@ def get_device():
 
 
 def load_split(split):
-    """特征留在硬盘上（mmap），每批用到时再读；状态和标签很小，直接读进内存。"""
+    """Keep features memory-mapped and load motion states and targets into RAM."""
     feats = np.load(f'{FEAT_DIR}/{split}_spatial.npy', mmap_mode='r')
     states = torch.from_numpy(np.load(f'{DATA_DIR}/{split}_states.npy'))
     futures = torch.from_numpy(np.load(f'{DATA_DIR}/{split}_futures.npy'))
-    assert len(feats) == len(states) == len(futures), f'{split}: 特征和标签数量不一致'
+    assert len(feats) == len(states) == len(futures), f'{split}: feature and target counts differ'
     states[:, 1].clamp_(-ACC_LIMIT, ACC_LIMIT)
     states[:, 2].clamp_(-YAW_LIMIT, YAW_LIMIT)
     return feats, states, futures
 
 
 def get_batch(feats, states, futures, idx, device):
-    idx = np.sort(np.asarray(idx))             # 排序后从硬盘读更快
+    idx = np.sort(np.asarray(idx))             # Read memory-mapped rows in order.
     f = torch.from_numpy(np.asarray(feats[idx], dtype=np.float32)).to(device)
     return f, states[idx].to(device), futures[idx].to(device)
 
@@ -77,7 +71,7 @@ def kmeans_anchors(residuals, k, iters=30, seed=0):
 
 
 class SpatialHead(nn.Module):
-    """512x8x8 →（1x1 卷积 + ReLU）→ 32x8x8 → 展平 2048 → 拼接 3 个状态 → 256 → 输出。"""
+    """Flatten the compressed feature map and append the three motion inputs."""
 
     def __init__(self, num_modes, anchors=None, state_mean=None, state_std=None):
         super().__init__()
@@ -87,7 +81,7 @@ class SpatialHead(nn.Module):
         n_out = num_modes * STEPS * 2 + (num_modes if num_modes > 1 else 0)
         self.net = nn.Sequential(nn.Linear(C * 8 * 8 + 3, 256), nn.ReLU(), nn.Dropout(DROPOUT),
                                  nn.Linear(256, n_out))
-        # 状态的均值和标准差存在模型里（不参与训练），加载模型时会一起恢复
+        # Restore normalization statistics with the model as non-trainable buffers.
         self.register_buffer('state_mean', state_mean if state_mean is not None else torch.zeros(3))
         self.register_buffer('state_std', state_std if state_std is not None else torch.ones(3))
         last = self.net[-1]
@@ -99,7 +93,7 @@ class SpatialHead(nn.Module):
 
     def forward(self, feat, state):
         x = self.reduce(feat).flatten(1)                          # (B, 2048)
-        s = (state - self.state_mean) / self.state_std           # 不标准化时就是原值
+        s = (state - self.state_mean) / self.state_std           # Identity transformation when normalization is disabled.
         out = self.net(torch.cat([x, s], dim=1))
         k = self.M * STEPS * 2
         traj = out[:, :k].view(-1, self.M, STEPS, 2) + constant_velocity(state)[:, None]
@@ -155,7 +149,7 @@ def main():
 
     model = SpatialHead(NUM_MODES, anchors, mean, std).to(device)
     n_param = sum(p.numel() for p in model.parameters())
-    print(f'可训练参数: {n_param:,}', flush=True)
+    print(f'Trainable parameters: {n_param:,}', flush=True)
     optimizer = torch.optim.Adam(model.parameters(), lr=LR)
 
     os.makedirs('checkpoints', exist_ok=True)
@@ -186,9 +180,9 @@ def main():
 
     model.load_state_dict(torch.load(ckpt, map_location=device))
     m = evaluate(model, *load_split(TEST_SPLIT), device)
-    print(f'最终成绩（val，第 {best_epoch} 轮，M = {NUM_MODES}）', flush=True)
-    print(f'  最高概率那条：ADE {m["ade1"]:.2f} m | FDE {m["fde1"]:.2f} m', flush=True)
-    print(f'  {NUM_MODES} 条取最好：minADE {m["minade"]:.2f} m | minFDE {m["minfde"]:.2f} m | '
+    print(f'Validation (best epoch {best_epoch}, M = {NUM_MODES})', flush=True)
+    print(f'  Top-1 ADE {m["ade1"]:.2f} m | FDE {m["fde1"]:.2f} m', flush=True)
+    print(f'  {NUM_MODES} modes, best of set: minADE {m["minade"]:.2f} m | minFDE {m["minfde"]:.2f} m | '
           f'Miss Rate {m["miss"]:.2f}', flush=True)
 
 

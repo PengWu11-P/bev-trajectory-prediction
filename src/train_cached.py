@@ -1,18 +1,13 @@
-"""
-在缓存的特征上训练 head。NUM_MODES = 1 为单轨迹，NUM_MODES > 1 为多轨迹（MTP）。
-
-在项目根目录（traj-prediction/）下运行：
-    python src/train_cached.py
-"""
+"""Train one or more trajectory modes on cached image embeddings."""
 import os
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-# ---------------- 实验设置：每次只改这里 ----------------
+# Cached-feature ablation settings.
 RUN_NAME = 'M1_cached'
-NUM_MODES = 1           # 输出几条轨迹
+NUM_MODES = 1           # Number of candidate trajectories.
 LR = 1e-3
 EPOCHS = 15
 BATCH_SIZE = 16
@@ -23,7 +18,7 @@ FEAT_DIR = 'data/features_full'
 DATA_DIR = 'data/processed_full'
 TRAIN_SPLIT, VAL_SPLIT, TEST_SPLIT = 'train', 'train_val', 'val'
 STEPS = 12
-T = torch.arange(1, STEPS + 1) * 0.5          # 0.5, 1.0, ..., 6.0 秒
+T = torch.arange(1, STEPS + 1) * 0.5          # Half-second prediction steps through six seconds.
 
 
 def get_device():
@@ -38,19 +33,19 @@ def load_split(split, device):
     feats = torch.from_numpy(np.load(f'{FEAT_DIR}/{split}_feats.npy'))
     states = torch.from_numpy(np.load(f'{DATA_DIR}/{split}_states.npy'))
     futures = torch.from_numpy(np.load(f'{DATA_DIR}/{split}_futures.npy'))
-    assert len(feats) == len(states) == len(futures), f'{split}: 特征和标签数量不一致'
+    assert len(feats) == len(states) == len(futures), f'{split}: feature and target counts differ'
     return feats.to(device), states.to(device), futures.to(device)
 
 
 def constant_velocity(states):
-    """恒速轨迹：速度 × 时间，沿车头（y 轴）直行。返回 (B, 12, 2)。"""
+    """Project constant speed along the forward y axis. Output shape is (B, 12, 2)."""
     cv = torch.zeros(len(states), STEPS, 2, device=states.device)
     cv[:, :, 1] = states[:, :1] * T.to(states.device)
     return cv
 
 
 def kmeans_anchors(residuals, k, iters=30, seed=0):
-    """把训练集的"修正量"（真实轨迹 − 恒速轨迹）聚成 k 类，每类中心作为一条轨迹的起点。"""
+    """Cluster training residuals relative to constant velocity to initialize the modes."""
     rng = np.random.default_rng(seed)
     x = residuals.reshape(len(residuals), -1)
     centers = x[rng.choice(len(x), k, replace=False)]
@@ -63,7 +58,7 @@ def kmeans_anchors(residuals, k, iters=30, seed=0):
 
 
 class Head(nn.Module):
-    """拼接 512 个图片特征和 3 个车辆状态 → 隐藏层 256 → M 条轨迹的修正量 + M 个概率得分。"""
+    """Map visual and motion features to trajectory corrections and mode logits."""
 
     def __init__(self, num_modes, anchors=None):
         super().__init__()
@@ -74,7 +69,7 @@ class Head(nn.Module):
         nn.init.zeros_(last.weight)
         nn.init.zeros_(last.bias)
         if anchors is not None:
-            # 每条轨迹从不同的聚类中心出发，避免 M 条轨迹一开始完全相同、永远学成一样
+            # Initialize each trajectory bias with a different residual cluster center.
             with torch.no_grad():
                 last.bias[: self.M * STEPS * 2] = anchors.flatten()
 
@@ -90,9 +85,9 @@ class Head(nn.Module):
 
 
 def mtp_loss(traj, logits, gt):
-    """只让离真实轨迹最近的那条去学习这个答案；同时训练概率去预测"哪条最近"。"""
+    """Regress the nearest path and supervise the score of the winning mode."""
     ade = torch.linalg.norm(traj - gt[:, None], dim=-1).mean(-1)     # (B, M)
-    best = ade.argmin(1)                                              # 每个样本最近的那条
+    best = ade.argmin(1)                                              # Minimum ADE per example.
     reg = ade[torch.arange(len(gt)), best].mean()
     if traj.shape[1] == 1:
         return reg
@@ -108,12 +103,12 @@ def evaluate(model, feats, states, futures, batch=1024):
         gt = futures[i:i + batch]
         d = torch.linalg.norm(traj - gt[:, None], dim=-1)            # (B, M, 12)
         ade, fde = d.mean(-1), d[..., -1]                             # (B, M)
-        idx, top = torch.arange(len(gt)), logits.argmax(1)            # 概率最高的那条
+        idx, top = torch.arange(len(gt)), logits.argmax(1)            # Most probable mode.
         out['ade1'].append(ade[idx, top])
         out['fde1'].append(fde[idx, top])
         out['minade'].append(ade.min(1).values)
         out['minfde'].append(fde.min(1).values)
-        # 漏检：M 条轨迹中，没有一条在所有 12 个点上都偏差不超过 2 米
+        # A miss means every path exceeds 2 m at least once.
         out['miss'].append((d.max(-1).values.min(1).values > 2).float())
     return {k: torch.cat(v).mean().item() for k, v in out.items()}
 
@@ -163,9 +158,9 @@ def main():
     model.load_state_dict(torch.load(ckpt, map_location=device))
     te_f, te_s, te_y = load_split(TEST_SPLIT, device)
     m = evaluate(model, te_f, te_s, te_y)
-    print(f'最终成绩（val，第 {best_epoch} 轮，M = {NUM_MODES}）', flush=True)
-    print(f'  最高概率那条：ADE {m["ade1"]:.2f} m | FDE {m["fde1"]:.2f} m', flush=True)
-    print(f'  {NUM_MODES} 条取最好：minADE {m["minade"]:.2f} m | minFDE {m["minfde"]:.2f} m | '
+    print(f'Validation (best epoch {best_epoch}, M = {NUM_MODES})', flush=True)
+    print(f'  Top-1 ADE {m["ade1"]:.2f} m | FDE {m["fde1"]:.2f} m', flush=True)
+    print(f'  {NUM_MODES} modes, best of set: minADE {m["minade"]:.2f} m | minFDE {m["minfde"]:.2f} m | '
           f'Miss Rate {m["miss"]:.2f}', flush=True)
 
 

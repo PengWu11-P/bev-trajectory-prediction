@@ -2,9 +2,12 @@
 
 How much does a bird’s-eye view (BEV) add when we already know a vehicle’s speed, acceleration and yaw rate? This project predicts **six seconds of motion** for one target vehicle and compares a motion-only network with a network that also sees the map and nearby traffic.
 
-![Six validation examples comparing five orange candidates, a magenta single prediction and the white observed trajectory](results/multimodal_cases.png)
+| Successful Prediction | Failure Case |
+|:---:|:---:|
+| ![One candidate follows the vehicle around a right bend](results/success.gif) | ![The vehicle turns left while all five candidates continue roughly straight](results/failure.gif) |
+| **Val #1925** · One path stays within 2 m at every sampled time. Its endpoint error is **0.52 m**, compared with **7.12 m** for the single-path model. | **Val #1989** · All five paths miss the left turn. Even the closest endpoint is **17.86 m** away. The single-path model misses by **20.32 m**. |
 
-The top row shows cases where a low-probability alternative can be close to the observed endpoint. The bottom row shows failures in distance and turn direction. These are selected examples from the unconstrained five-mode model, not a random sample.
+The white line traces the observed motion. Thicker predictions have higher model probabilities. These two selected examples use seed 0 without a road penalty. The best endpoint is identified after observing the future, so it can differ from the highest-ranked prediction.
 
 ## Findings
 
@@ -21,6 +24,15 @@ On 9,041 nuScenes validation examples, single-trajectory endpoint error fell fro
 - **The raster has a boundary.** An independent check using nuScenes drivable-area polygons, including points outside the raster, found a decrease from 10.2% to 7.6% with the road loss (seed 0).
 
 [Per-run scores and sample standard deviations](results/summary.csv) · [Ranking and miss analysis](results/feedback.txt) · [Map check](results/map_check.txt)
+
+<details>
+<summary>Six more validation examples</summary>
+
+![Six validation examples comparing five orange candidates, a magenta single prediction and the white observed trajectory](results/multimodal_cases.png)
+
+The top row shows cases where a low-probability alternative can be close to the observed endpoint. The bottom row shows failures in distance and turn direction. These are selected examples from the unconstrained five-mode model, not a random sample.
+
+</details>
 
 ### Run provenance
 
@@ -106,8 +118,10 @@ For the CSV alone, run `python src/eval_summary.py`. Blank fields mean that the 
 ```bash
 python src/eval_feedback.py 1 2 3 4
 python src/plot_cases.py
-python src/make_traj_gif.py --idx 2971
+python src/make_traj_gif.py --idx 1925 1989
 ```
+
+The animation command uses zero-based validation indices and writes `figures/traj_1925.gif` and `figures/traj_1989.gif`, shown above as `success.gif` and `failure.gif`.
 
 The four analysis sections cover state-only comparisons, top-k selection, miss decomposition and field-of-view coverage. The top-five reranking experiment selects the penalty on train_val by miss rate. The training script selects it by top-1 FDE. For the adjusted top five, the same road-adjusted scores select the subset and its top prediction. On seed 0, top-1 FDE is 9.75 m after reranking versus 9.74 m before. The main improvement is road compliance.
 
@@ -122,6 +136,6 @@ The diagnostic oracle keeps the five modes with the lowest peak errors using the
 | train_state_only.py, train_road.py | Matched baselines, road-aware training and metrics |
 | eval_summary.py, eval_feedback.py, eval_topk.py, eval_map_offroad.py | Baselines, aggregate scores, ranking, failures and polygon checks |
 | plot_cases.py, make_traj_gif.py | Qualitative examples and animations |
-| preprocess.py, train.py, train_cached.py, cache_spatial.py, train_spatial.py | Earlier experiments and ablations with separate settings and some Chinese comments |
+| preprocess.py, train.py, train_cached.py, cache_spatial.py, train_spatial.py | Earlier experiments and ablations with separate settings |
 
 Data, cached features and checkpoints stay local. The training commands regenerate the required weights.

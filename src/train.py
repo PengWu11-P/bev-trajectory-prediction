@@ -4,12 +4,12 @@ from torch.utils.data import DataLoader
 from dataset import BEVDataset
 from models import BEVNet
 
-# ---------------- 实验设置：每次只改这里 ----------------
-RUN_NAME = 'E_unfreeze_step'      # 实验名称，决定模型保存的文件名
-FREEZE_BACKBONE = False          # True = 冻结 backbone；False = 解冻
-LR_HEAD = 1e-3                  # head 的学习率
-LR_BACKBONE = 1e-5              # backbone 的学习率（只在解冻时用到）
-LR_STEP = 5                     # 每隔几轮把学习率乘以 LR_GAMMA
+# End-to-end ablation settings.
+RUN_NAME = 'E_unfreeze_step'      # Checkpoint name.
+FREEZE_BACKBONE = False          # Set to True to keep the visual encoder fixed.
+LR_HEAD = 1e-3                  # Prediction head learning rate.
+LR_BACKBONE = 1e-5              # Used only for a trainable backbone.
+LR_STEP = 5                     # Epochs between learning rate reductions.
 LR_GAMMA = 0.5
 EPOCHS = 10
 # -------------------------------------------------------
@@ -38,7 +38,7 @@ def ade_fde(pred, gt):
 def train_one_epoch(model, loader, optimizer, device):
     model.train()
     if FREEZE_BACKBONE:
-        model.backbone.eval()   # 冻结时让 BatchNorm 的统计量也保持不变
+        model.backbone.eval()   # Keep batch normalization statistics fixed as well.
     total, n = 0.0, 0
     for imgs, states, futures in loader:
         imgs, states, futures = imgs.to(device), states.to(device), futures.to(device)
@@ -75,7 +75,7 @@ def build_optimizer(model):
             p.requires_grad = False
         groups = [{'params': model.head.parameters(), 'lr': LR_HEAD}]
     else:
-        # 解冻：backbone 用很小的学习率，head 用正常的学习率
+        # Fine-tune the backbone at a lower rate than the prediction head.
         groups = [
             {'params': model.backbone.parameters(), 'lr': LR_BACKBONE},
             {'params': model.head.parameters(), 'lr': LR_HEAD},
@@ -95,7 +95,7 @@ def main():
     optimizer = build_optimizer(model)
     scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=LR_STEP, gamma=LR_GAMMA)
     n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    print(f'可训练参数: {n_train:,}', flush=True)
+    print(f'Trainable parameters: {n_train:,}', flush=True)
 
     os.makedirs('checkpoints', exist_ok=True)
     ckpt = f'checkpoints/{RUN_NAME}.pt'
@@ -116,7 +116,7 @@ def main():
     model.load_state_dict(torch.load(ckpt, map_location=device))
     test_loader = DataLoader(BEVDataset(DATA_DIR, TEST_SPLIT), batch_size=BATCH_SIZE, shuffle=False)
     test_ade, test_fde = evaluate(model, test_loader, device)
-    print(f'最终成绩（val，第 {best_epoch} 轮的模型）| ADE {test_ade:.2f} m | FDE {test_fde:.2f} m', flush=True)
+    print(f'Validation (best epoch {best_epoch})| ADE {test_ade:.2f} m | FDE {test_fde:.2f} m', flush=True)
 
 
 if __name__ == '__main__':

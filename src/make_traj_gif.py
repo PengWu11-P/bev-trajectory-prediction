@@ -9,7 +9,7 @@ Put this file in src/ and run from the project root:
 Output: figures/traj_<idx>.gif
 
 Animation, about 12 seconds per GIF:
-    1. the BEV scene alone            "The model sees this scene"
+    1. the BEV scene alone            "Vehicle at the start"
     2. 5 candidate paths grow 0-6 s   (line width = probability)
     3. the real path grows, with a moving car marker
     4. hold: the closest candidate is highlighted, with its 6 s error
@@ -30,8 +30,9 @@ sys.path.insert(0, os.path.join(ROOT, 'src'))
 from train_road import Head  # noqa: E402
 
 # ---- settings: change these if your names differ ---------------------------
-FD = os.path.join(ROOT, 'data', 'features_full')
-D = os.path.join(ROOT, 'data', 'processed_full')
+DATA = os.environ.get('BEV_DATA_DIR', os.path.join(ROOT, 'data'))
+FD = os.path.join(DATA, 'features_full')
+D = os.path.join(DATA, 'processed_full')
 CK = os.path.join(ROOT, 'checkpoints')
 OUT = os.path.join(ROOT, 'figures')
 M1_NAME = 'R1_w0_s0'   # final single-trajectory model (clipped states)
@@ -41,9 +42,9 @@ ACC_LIMIT, YAW_LIMIT = 8.0, 1.0
 RES, CX, CY = 0.2, 125, 200          # 250x250 raster: 0.2 m/px, agent at (125, 200)
 PAD_TOP = 70                          # black strip above the image for the title
 COLORS = ['#3CC6B5', '#F2A93B', '#8FB8FF', '#FF7EB6', '#B6E36B']
-SUB = 4                               # animation frames per 0.5 s step
-FPS = 12
-HOLD_START, HOLD_MID, HOLD_END = 14, 10, 30
+SUB = 3                               # animation frames per 0.5 s step
+FPS = 10
+HOLD_START, HOLD_MID, HOLD_END = 12, 9, 29
 # ---------------------------------------------------------------------------
 
 
@@ -93,11 +94,11 @@ def make_gif(idx, img, t5, p5, gt, fde1, path_out):
     p_end = p_real + n_grow
     n_frames = p_end + HOLD_END
 
-    fig, ax = plt.subplots(figsize=(5, 5 * (250 + PAD_TOP) / 250), dpi=110)
+    fig, ax = plt.subplots(figsize=(5, 5 * (250 + PAD_TOP) / 250), dpi=96)
     fig.subplots_adjust(0, 0, 1, 1)
-    fig.patch.set_facecolor('black')
-    ax.set_facecolor('black')
-    ax.imshow(img, extent=(0, 250, 250, 0))
+    fig.patch.set_facecolor('#101D32')
+    ax.set_facecolor('#101D32')
+    ax.imshow(img, extent=(0, 250, 250, 0), interpolation='nearest')
     ax.set_xlim(0, 250)
     ax.set_ylim(250, -PAD_TOP)
     ax.axis('off')
@@ -114,7 +115,13 @@ def make_gif(idx, img, t5, p5, gt, fde1, path_out):
                             alpha=0.45 + 0.55 * p, solid_capstyle='round', zorder=3)
         heads[k], = ax.plot([], [], 'o', color=COLORS[k % len(COLORS)], ms=5, zorder=4)
         labels[k] = ax.text(0, 0, '', color=COLORS[k % len(COLORS)], fontsize=9,
-                            fontweight='bold', zorder=6)
+                            fontweight='bold', zorder=6, va='center',
+                            bbox=dict(facecolor='#101D32', edgecolor='none', pad=1.4))
+
+    import matplotlib.patheffects as pe
+    for line in lines.values():
+        line.set_path_effects([pe.Stroke(linewidth=line.get_linewidth() + 1.6,
+                                        foreground='#14213D'), pe.Normal()])
 
     real_bg, = ax.plot([], [], '-', color='black', lw=5, zorder=5)
     real_ln, = ax.plot([], [], '-', color='white', lw=2.5, zorder=5)
@@ -130,20 +137,20 @@ def make_gif(idx, img, t5, p5, gt, fde1, path_out):
     def show_labels(on):
         for k, path in enumerate(cands):
             x, y = to_px(path[-1:])
-            labels[k].set_position((x[0] + 4, y[0]))
+            labels[k].set_position((x[0] + 5, y[0]))
             labels[k].set_text(f'{p5[k]:.2f}' if on else '')
 
     def update(f):
         if f < p_start:
-            title.set_text('The model sees this scene')
-            sub.set_text('Top-down map, 6 s before the future. Red box = the car to predict.')
+            title.set_text('Vehicle at the start')
+            sub.set_text('The red vehicle is the prediction target.')
             clock.set_text('t = 0.0 s')
         elif f < p_real:
             s = min((f - p_start + 1) / SUB, T)
             draw_cands(s)
             show_labels(s >= T)
-            title.set_text('It imagines 5 possible futures')
-            sub.set_text('Thicker line = higher probability')
+            title.set_text('Five possible paths')
+            sub.set_text('Thicker lines indicate higher probability.')
             clock.set_text(f't = +{s * 0.5:.1f} s')
         else:
             draw_cands(T)
@@ -153,15 +160,17 @@ def make_gif(idx, img, t5, p5, gt, fde1, path_out):
             real_bg.set_data(x, y)
             real_ln.set_data(x, y)
             car.set_data(x[-1:], y[-1:])
-            title.set_text("...and here's what really happened")
-            sub.set_text('White line = the real path')
+            title.set_text("Observed motion")
+            sub.set_text('The white line tracks the actual vehicle.')
             clock.set_text(f't = +{s * 0.5:.1f} s')
             if f >= p_end:
+                peak = np.linalg.norm(t5 - gt[None], axis=-1).max(axis=1).min()
+                title.set_text('A path stays within 2 m' if peak <= 2 else 'All five paths miss')
                 star.set_data(*to_px(real[-1:]))
                 for k in lines:
                     lines[k].set_alpha(1.0 if k == best else 0.25)
-                sub.set_text(f'Closest guess: {end_err[best]:.1f} m off after 6 s '
-                             f'(single-guess model: {fde1:.1f} m)')
+                sub.set_text(f'Best endpoint: {end_err[best]:.2f} m   '
+                             f'Single path: {fde1:.2f} m')
         return []
 
     anim = FuncAnimation(fig, update, frames=n_frames, blit=False)

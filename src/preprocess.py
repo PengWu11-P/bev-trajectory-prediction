@@ -1,8 +1,4 @@
-"""
-预处理：为 mini_train / mini_val 中的每个样本生成 BEV 栅格图、未来轨迹和车辆状态，
-存成 .npy 文件，供训练时直接读取。
-
-"""
+"""Build raster, motion and future arrays for the nuScenes mini splits."""
 import os
 import numpy as np
 from nuscenes import NuScenes
@@ -15,12 +11,12 @@ from nuscenes.prediction.input_representation.combinators import Rasterizer
 
 DATAROOT = 'data/nuscenes'
 OUT_DIR = 'data/processed'
-FUTURE_SECONDS = 6      # 预测未来 6 秒，2Hz 下共 12 个点
-HISTORY_SECONDS = 1     # BEV 图中渐隐历史的长度
+FUTURE_SECONDS = 6      # Twelve future points sampled at 2 Hz.
+HISTORY_SECONDS = 1     # History duration in seconds for faded vehicle boxes.
 
 
 def agent_state(helper, inst, sample):
-    """目标车当前的速度、加速度、转向角速度。缺失值（如第一帧没有历史）记为 0。"""
+    """Return speed, acceleration and yaw rate with zeros for missing history."""
     v = helper.get_velocity_for_agent(inst, sample)
     a = helper.get_acceleration_for_agent(inst, sample)
     h = helper.get_heading_change_rate_for_agent(inst, sample)
@@ -35,7 +31,7 @@ def process_split(split, helper, raster):
         inst, sample = token.split('_')
         future = helper.get_future_for_agent(inst, sample, seconds=FUTURE_SECONDS,
                                              in_agent_frame=True)
-        if future.shape != (2 * FUTURE_SECONDS, 2):   # 未来不足 6 秒的样本跳过
+        if future.shape != (2 * FUTURE_SECONDS, 2):   # Skip incomplete six-second targets.
             continue
 
         img = raster.make_input_representation(inst, sample)
@@ -51,7 +47,7 @@ def process_split(split, helper, raster):
     np.save(os.path.join(OUT_DIR, f'{split}_futures.npy'), np.stack(futures))
     np.save(os.path.join(OUT_DIR, f'{split}_states.npy'), np.stack(states))
     np.save(os.path.join(OUT_DIR, f'{split}_tokens.npy'), np.array(kept))
-    print(f'{split}: 保存了 {len(kept)} 个样本（共 {len(tokens)} 个）')
+    print(f'{split}: saved {len(kept)} samples out of {len(tokens)}')
 
 
 def main():

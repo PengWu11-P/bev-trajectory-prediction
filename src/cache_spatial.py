@@ -1,10 +1,4 @@
-"""
-空间特征缓存：保存全局平均池化"之前"的 layer4 输出（512 x 8 x 8），保留位置信息。
-用 float16 边算边写入硬盘，不占满内存。训练集约 2.1 GB。
-
-在项目根目录（traj-prediction/）下运行：
-    python src/cache_spatial.py
-"""
+"""Stream pre-pooling ResNet18 features (512 x 8 x 8) to float16 arrays."""
 import os
 import time
 import numpy as np
@@ -31,7 +25,7 @@ def main():
     device = get_device()
     os.makedirs(OUT_DIR, exist_ok=True)
 
-    # backbone 的最后一层是全局平均池化，[:-1] 把它去掉，输出 (B, 512, 8, 8)
+    # Remove global pooling to preserve spatial information.
     backbone = BEVNet().backbone[:-1].to(device).eval()
 
     for split in SPLITS:
@@ -50,9 +44,9 @@ def main():
                 out[n:n + len(f)] = f
                 n += len(f)
                 if (n // BATCH_SIZE) % 100 == 0:
-                    print(f'{split}: {n}/{len(ds)}  已用 {(time.time() - start) / 60:.1f} 分钟', flush=True)
+                    print(f'{split}: {n}/{len(ds)}  elapsed {(time.time() - start) / 60:.1f} min', flush=True)
         out.flush()
-        print(f'{split}: {out.shape}，用时 {(time.time() - start) / 60:.1f} 分钟', flush=True)
+        print(f'{split}: {out.shape}, elapsed {(time.time() - start) / 60:.1f} min', flush=True)
         del out
 
 
