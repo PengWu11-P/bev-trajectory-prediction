@@ -11,5 +11,4 @@ for seed in 0 1 2; do
 done
 python src/train_road.py --modes 5 --weight 1 --seed 0
 python src/train_road.py --modes 10 --weight 5 --seed 0
-python src/eval_feedback.py
-python src/eval_map_offroad.py
+bash evaluate.sh

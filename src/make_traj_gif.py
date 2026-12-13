@@ -192,7 +192,7 @@ def main():
     fde1 = torch.linalg.norm(t1[:, 0, -1] - gt[:, -1], dim=-1)
     fde5 = torch.linalg.norm(t5[:, :, -1] - gt[:, None, -1], dim=-1).min(1).values
     print(f'Check: single FDE {fde1.mean():.2f} m | 5-path minFDE {fde5.mean():.2f} m '
-          f'(expect about 9.00 and 3.72)')
+          f'(expect about 9.07 and 3.77)')
 
     if args.idx:
         chosen = args.idx

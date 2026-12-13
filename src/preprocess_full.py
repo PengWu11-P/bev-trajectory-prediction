@@ -1,12 +1,4 @@
-"""
-预处理（完整数据集 v1.0-trainval）：
-为 train / train_val / val 中的每个样本生成 BEV 栅格图（缩小到 250x250）、未来轨迹和车辆状态。
-图片边生成边写入硬盘，不会占满内存。
-
-在项目根目录（traj-prediction/）下运行：
-    python src/preprocess_full.py            # 依次处理三个划分
-    python src/preprocess_full.py val        # 只处理指定的划分
-"""
+"""Render the official prediction splits. Optional arguments select specific splits."""
 import os
 import sys
 import time
@@ -24,13 +16,13 @@ DATAROOT = 'data/nuscenes'
 VERSION = 'v1.0-trainval'
 SPLITS = ['val', 'train_val', 'train']
 OUT_DIR = 'data/processed_full'
-FUTURE_SECONDS = 6      # 预测未来 6 秒，2Hz 下共 12 个点
-HISTORY_SECONDS = 1     # BEV 图中渐隐历史的长度
-IMG_SIZE = 250          # 500x500 缩小到 250x250，每个像素代表 0.2 米
+FUTURE_SECONDS = 6      # Twelve future samples at 2 Hz.
+HISTORY_SECONDS = 1     # Seconds of faded history.
+IMG_SIZE = 250          # Downsample to 0.2 m per pixel.
 
 
 def agent_state(helper, inst, sample):
-    """目标车当前的速度、加速度、转向角速度。缺失值（如第一帧没有历史）记为 0。"""
+    """Speed, acceleration and yaw rate with zero fallback for missing history."""
     v = helper.get_velocity_for_agent(inst, sample)
     a = helper.get_acceleration_for_agent(inst, sample)
     h = helper.get_heading_change_rate_for_agent(inst, sample)
@@ -38,7 +30,7 @@ def agent_state(helper, inst, sample):
 
 
 def collect_targets(split, helper):
-    """第一遍：只取未来轨迹和车辆状态（很快），筛掉未来不足 6 秒的样本。"""
+    """Keep instances with all 12 future positions."""
     tokens = get_prediction_challenge_split(split, dataroot=DATAROOT)
     kept, futures, states = [], [], []
     for token in tokens:
@@ -50,7 +42,7 @@ def collect_targets(split, helper):
         kept.append(token)
         futures.append(future.astype(np.float32))
         states.append(agent_state(helper, inst, sample))
-    print(f'{split}: 共 {len(tokens)} 个样本，保留 {len(kept)} 个', flush=True)
+    print(f'{split}: total {len(tokens)} samples, kept {len(kept)}', flush=True)
     return kept, np.stack(futures), np.stack(states)
 
 
@@ -60,7 +52,7 @@ def process_split(split, helper, raster):
     np.save(os.path.join(OUT_DIR, f'{split}_states.npy'), states)
     np.save(os.path.join(OUT_DIR, f'{split}_tokens.npy'), np.array(kept))
 
-    # 第二遍：生成 BEV 图，直接写进硬盘上预先开好的数组（memmap），不在内存里堆积
+    # Stream images to disk instead of stacking all rasters in memory.
     images = np.lib.format.open_memmap(
         os.path.join(OUT_DIR, f'{split}_images.npy'), mode='w+',
         dtype=np.uint8, shape=(len(kept), IMG_SIZE, IMG_SIZE, 3))
@@ -74,12 +66,12 @@ def process_split(split, helper, raster):
         if (i + 1) % 500 == 0:
             elapsed = time.time() - start
             remaining = elapsed / (i + 1) * (len(kept) - i - 1)
-            print(f'{split}: {i + 1}/{len(kept)}  已用 {elapsed / 60:.1f} 分钟  '
-                  f'预计还需 {remaining / 60:.1f} 分钟', flush=True)
+            print(f'{split}: {i + 1}/{len(kept)}  elapsed {elapsed / 60:.1f} min  '
+                  f'remaining {remaining / 60:.1f} min', flush=True)
 
     images.flush()
     del images
-    print(f'{split}: 完成，用时 {(time.time() - start) / 60:.1f} 分钟', flush=True)
+    print(f'{split}: done, elapsed {(time.time() - start) / 60:.1f} min', flush=True)
 
 
 def main():

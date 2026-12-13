@@ -1,30 +1,23 @@
-"""
-多轨迹预测 + 道路约束。
-训练：原始 MTP 损失 + ROAD_WEIGHT x 道路越界损失（距离场）。ROAD_WEIGHT = 0 即为原模型。
-评估：minADE / minFDE / Miss Rate / Top-1 FDE / 越界率；并在 train_val 上选择重新排序的 λ，
-再到 val 上报告重新排序后的 Top-1 成绩。
-
-在项目根目录（traj-prediction/）下运行：
-    python src/train_road.py
-"""
+"""Train the BEV residual head with optional road loss and score adjustment."""
+from copy import deepcopy
 import os
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-# ---------------- 实验设置：每次只改这里 ----------------
+# Training defaults. The CLI selects modes, weight and seed.
 RUN_NAME = 'R1_w0_s0'
 NUM_MODES = 1
-ROAD_WEIGHT = 0      # 道路损失的权重
-ROAD_TOL = 0.5          # 离路面 0.5 米以内不罚（和越界率的容差一致）
+ROAD_WEIGHT = 0      # Road loss multiplier.
+ROAD_TOL = 0.5          # Tolerance in meters shared with ROR.
 LR = 1e-3
 EPOCHS = 20
 BATCH_SIZE = 16
 SEED = 0
 ACC_LIMIT = 8.0
 YAW_LIMIT = 1.0
-LAMBDAS = [0.0, 0.5, 1.0, 2.0, 5.0]     # 重新排序时尝试的 λ
+LAMBDAS = [0.0, 0.5, 1.0, 2.0, 5.0]     # Candidate penalties for validation.
 # -------------------------------------------------------
 
 FEAT_DIR = 'data/features_full'
@@ -33,7 +26,7 @@ DIST_DIR = 'data/distance_full'
 TRAIN_SPLIT, VAL_SPLIT, TEST_SPLIT = 'train', 'train_val', 'val'
 STEPS = 12
 T = torch.arange(1, STEPS + 1) * 0.5
-SIZE, ROW0, COL0, PIXEL = 250, 200, 125, 0.2     # BEV 图尺寸、目标车所在像素、每像素米数
+SIZE, ROW0, COL0, PIXEL = 250, 200, 125, 0.2     # Raster size, origin and resolution in meters per pixel.
 
 
 def get_device():
@@ -50,8 +43,8 @@ def load_split(split, device):
     states[:, 1].clamp_(-ACC_LIMIT, ACC_LIMIT)
     states[:, 2].clamp_(-YAW_LIMIT, YAW_LIMIT)
     futures = torch.from_numpy(np.load(f'{DATA_DIR}/{split}_futures.npy')).to(device)
-    dist = np.load(f'{DIST_DIR}/{split}_dist.npy', mmap_mode='r')     # 太大，留在硬盘上
-    assert len(feats) == len(states) == len(futures) == len(dist), f'{split}: 数量不一致'
+    dist = np.load(f'{DIST_DIR}/{split}_dist.npy', mmap_mode='r')     # Read only the current batch.
+    assert len(feats) == len(states) == len(futures) == len(dist), f'{split}: mismatched cache lengths'
     return feats, states.to(device), futures, dist
 
 
@@ -79,13 +72,14 @@ def kmeans_anchors(residuals, k, iters=30, seed=0):
 
 
 class Head(nn.Module):
-    """与 train_cached.py 中的 Head 完全相同，保证对比公平。"""
+    """Residual trajectory and classification head for cached visual features."""
 
-    def __init__(self, num_modes, anchors=None):
+    def __init__(self, num_modes, anchors=None, *, feature_dim=512):
         super().__init__()
         self.M = num_modes
+        self.feature_dim = feature_dim
         n_out = num_modes * STEPS * 2 + (num_modes if num_modes > 1 else 0)
-        self.net = nn.Sequential(nn.Linear(512 + 3, 256), nn.ReLU(), nn.Linear(256, n_out))
+        self.net = nn.Sequential(nn.Linear(feature_dim + 3, 256), nn.ReLU(), nn.Linear(256, n_out))
         last = self.net[-1]
         nn.init.zeros_(last.weight)
         nn.init.zeros_(last.bias)
@@ -94,7 +88,8 @@ class Head(nn.Module):
                 last.bias[: self.M * STEPS * 2] = anchors.flatten()
 
     def forward(self, feat, state):
-        out = self.net(torch.cat([feat, state], dim=1))
+        inputs = torch.cat([feat, state], dim=1) if self.feature_dim else state
+        out = self.net(inputs)
         k = self.M * STEPS * 2
         traj = out[:, :k].view(-1, self.M, STEPS, 2) + constant_velocity(state)[:, None]
         logits = out[:, k:] if self.M > 1 else torch.zeros(len(out), 1, device=out.device)
@@ -102,8 +97,7 @@ class Head(nn.Module):
 
 
 def sample_distance(traj, dist, mode):
-    """在距离场上查出每个预测点离路面多远（米）。视野外的点返回 0（没有地图信息，不罚）。
-    mode='bilinear' 可求导，用于训练；mode='nearest' 与 notebook 中的越界率统计一致。"""
+    """Sample the road field in meters. Bilinear interpolation supplies training gradients."""
     B, M = traj.shape[:2]
     col = COL0 + traj[..., 0] / PIXEL
     row = ROW0 - traj[..., 1] / PIXEL
@@ -113,23 +107,23 @@ def sample_distance(traj, dist, mode):
     return d.view(B, M, STEPS)
 
 
-def total_loss(traj, logits, gt, dist):
+def total_loss(traj, logits, gt, dist, road_weight=0.0):
     ade = torch.linalg.norm(traj - gt[:, None], dim=-1).mean(-1)
     best = ade.argmin(1)
     loss = ade[torch.arange(len(gt)), best].mean()
     if traj.shape[1] > 1:
         loss = loss + F.cross_entropy(logits, best)
     road = torch.zeros((), device=gt.device)
-    if ROAD_WEIGHT > 0:
-        # 对所有候选轨迹施加约束：离路面超过 ROAD_TOL 的部分按距离惩罚
+    if road_weight > 0:
+        # Penalize every mode, including non-winners.
         road = F.relu(sample_distance(traj, dist, 'bilinear') - ROAD_TOL).mean()
-        loss = loss + ROAD_WEIGHT * road
+        loss = loss + road_weight * road
     return loss, road
 
 
 @torch.no_grad()
 def predict(model, data, device, batch=512):
-    """返回 (FDE, ADE 最大点距离, 概率, 每条候选的越界距离)，用于各种指标和重新排序。"""
+    """Return FDE, ADE, peak error, probability and peak road distance per candidate."""
     feats, states, futures, dist = data
     model.eval()
     fde, maxd, ade, prob, off = [], [], [], [], []
@@ -159,6 +153,17 @@ def metrics(pred, lam=0.0):
     }
 
 
+def save_best(model, best_state, ckpt):
+    """Publish the best weights only after the training loop finishes."""
+    # Keep a prior completed run intact if training stops early.
+    if best_state is None:
+        raise RuntimeError("No valid checkpoint. Check epoch count and validation loss.")
+    model.load_state_dict(best_state)
+    temporary = f"{ckpt}.{os.getpid()}.tmp"
+    torch.save(best_state, temporary)
+    os.replace(temporary, ckpt)
+
+
 def main():
     torch.manual_seed(SEED)
     np.random.seed(SEED)
@@ -178,15 +183,19 @@ def main():
     os.makedirs('checkpoints', exist_ok=True)
     ckpt = f'checkpoints/{RUN_NAME}.pt'
     best, best_epoch = float('inf'), 0
+    best_state = None
 
     for epoch in range(1, EPOCHS + 1):
         model.train()
         perm = np.random.permutation(len(tr_y))
         total, total_road = 0.0, 0.0
         for i in range(0, len(perm), BATCH_SIZE):
-            d_field, idx = get_dist(tr_d, perm[i:i + BATCH_SIZE], device)
+            idx = np.sort(perm[i:i + BATCH_SIZE])
+            d_field = None
+            if ROAD_WEIGHT > 0:
+                d_field, idx = get_dist(tr_d, idx, device)
             traj, logits = model(tr_f[idx], tr_s[idx])
-            loss, road = total_loss(traj, logits, tr_y[idx], d_field)
+            loss, road = total_loss(traj, logits, tr_y[idx], d_field, ROAD_WEIGHT)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -196,26 +205,26 @@ def main():
         m = metrics(predict(model, va, device))
         print(f'epoch {epoch:2d} | loss {total / len(perm):5.2f} (road {total_road / len(perm):.3f}) | '
               f'train_val minADE {m["minade"]:.2f} minFDE {m["minfde"]:.2f} miss {m["miss"]:.2f} | '
-              f'Top-1 FDE {m["top1_fde"]:.2f} | 越界率 {m["offroad_all"]:.3f}', flush=True)
+              f'Top-1 FDE {m["top1_fde"]:.2f} | ROR {m["offroad_all"]:.3f}', flush=True)
         if m['minade'] < best:
             best, best_epoch = m['minade'], epoch
-            torch.save(model.state_dict(), ckpt)
-            print('  -> saved best model', flush=True)
+            best_state = deepcopy(model.state_dict())
+            print('  -> updated best validation state', flush=True)
 
-    model.load_state_dict(torch.load(ckpt, map_location=device))
+    save_best(model, best_state, ckpt)
 
-    # 在 train_val 上选重新排序的 λ（以 Top-1 FDE 为准），再到 val 上报告
+    # Select lambda on train_val by top-1 FDE before evaluating val.
     va_pred = predict(model, va, device)
     best_lam = min(LAMBDAS, key=lambda l: metrics(va_pred, l)['top1_fde'])
     te_pred = predict(model, load_split(TEST_SPLIT, device), device)
     m0, m1 = metrics(te_pred, 0.0), metrics(te_pred, best_lam)
 
-    print(f'\n最终成绩（val，第 {best_epoch} 轮，M = {NUM_MODES}，道路权重 {ROAD_WEIGHT}）', flush=True)
+    print(f'\nValidation (best epoch {best_epoch}, M = {NUM_MODES}, road weight {ROAD_WEIGHT})', flush=True)
     print(f'  minADE {m0["minade"]:.2f} m | minFDE {m0["minfde"]:.2f} m | Miss Rate {m0["miss"]:.2f} | '
-          f'越界率（所有候选）{m0["offroad_all"]:.3f}', flush=True)
-    print(f'  不重新排序：Top-1 FDE {m0["top1_fde"]:.2f} m | Top-1 越界率 {m0["offroad_top1"]:.3f}', flush=True)
-    print(f'  重新排序（train_val 选出 λ = {best_lam}）：Top-1 FDE {m1["top1_fde"]:.2f} m | '
-          f'Top-1 越界率 {m1["offroad_top1"]:.3f}', flush=True)
+          f'ROR (all modes) {m0["offroad_all"]:.3f}', flush=True)
+    print(f'  Original scores: Top-1 FDE {m0["top1_fde"]:.2f} m | Top-1 ROR {m0["offroad_top1"]:.3f}', flush=True)
+    print(f'  Reranked (train_val lambda = {best_lam}): Top-1 FDE {m1["top1_fde"]:.2f} m | '
+          f'Top-1 ROR {m1["offroad_top1"]:.3f}', flush=True)
 
 
 if __name__ == '__main__':

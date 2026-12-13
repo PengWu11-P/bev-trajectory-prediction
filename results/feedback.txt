@@ -1,43 +1,43 @@
-device: mps
+device: cpu
 
-[1] BEV 的贡献：只用状态 vs BEV+状态（val；道路权重 0；其余设置相同）
-    分组：终点在视野内 n=5505，终点超出 40 m n=3536
-  只用状态, M=1, s0          ADE/minADE  3.93 | FDE/minFDE  9.37 | MR 0.919 | Top-1 FDE  9.37 | Top-1 FDE 视野内 10.07 / 超出  8.28
-  BEV+状态, M=1, s0        ADE/minADE  3.87 | FDE/minFDE  9.07 | MR 0.927 | Top-1 FDE  9.07 | Top-1 FDE 视野内  9.67 / 超出  8.14
-  只用状态, M=5, s0          ADE/minADE  1.86 | FDE/minFDE  4.07 | MR 0.767 | Top-1 FDE 10.13 | Top-1 FDE 视野内 11.10 / 超出  8.61
-  BEV+状态, M=5, s0        ADE/minADE  1.77 | FDE/minFDE  3.77 | MR 0.761 | Top-1 FDE  9.50 | Top-1 FDE 视野内 10.13 / 超出  8.52
-  只用状态, M=5, s1          ADE/minADE  1.85 | FDE/minFDE  4.04 | MR 0.750 | Top-1 FDE 10.56 | Top-1 FDE 视野内 12.20 / 超出  8.02
-  BEV+状态, M=5, s1        ADE/minADE  1.76 | FDE/minFDE  3.69 | MR 0.750 | Top-1 FDE 10.34 | Top-1 FDE 视野内 11.64 / 超出  8.32
-  只用状态, M=5, s2          ADE/minADE  1.85 | FDE/minFDE  4.06 | MR 0.758 | Top-1 FDE 10.23 | Top-1 FDE 视野内 11.03 / 超出  8.97
-  BEV+状态, M=5, s2        ADE/minADE  1.77 | FDE/minFDE  3.73 | MR 0.753 | Top-1 FDE 10.18 | Top-1 FDE 视野内 10.07 / 超出 10.35
-  （M=1 时 minADE/minFDE 就是 ADE/FDE；同时有 3 个 seed 时请报告 均值 ± 标准差）
+[1] State vs BEV + state (val, w=0)
+  Final forward position <= 40 m: 5505, above 40 m: 3536
+  State, M=1, s0         ADE/minADE  3.93 | FDE/minFDE  9.37 | MR 0.919 | Top-1 FDE  9.37 | Top-1 FDE y <= 40 m 10.07 / y > 40 m  8.28
+  BEV+state, M=1, s0     ADE/minADE  3.87 | FDE/minFDE  9.07 | MR 0.927 | Top-1 FDE  9.07 | Top-1 FDE y <= 40 m  9.67 / y > 40 m  8.14
+  State, M=5, s0         ADE/minADE  1.86 | FDE/minFDE  4.07 | MR 0.767 | Top-1 FDE 10.13 | Top-1 FDE y <= 40 m 11.10 / y > 40 m  8.61
+  BEV+state, M=5, s0     ADE/minADE  1.77 | FDE/minFDE  3.77 | MR 0.761 | Top-1 FDE  9.50 | Top-1 FDE y <= 40 m 10.13 / y > 40 m  8.52
+  State, M=5, s1         ADE/minADE  1.85 | FDE/minFDE  4.04 | MR 0.750 | Top-1 FDE 10.56 | Top-1 FDE y <= 40 m 12.20 / y > 40 m  8.02
+  BEV+state, M=5, s1     ADE/minADE  1.76 | FDE/minFDE  3.69 | MR 0.750 | Top-1 FDE 10.34 | Top-1 FDE y <= 40 m 11.64 / y > 40 m  8.32
+  State, M=5, s2         ADE/minADE  1.85 | FDE/minFDE  4.06 | MR 0.758 | Top-1 FDE 10.23 | Top-1 FDE y <= 40 m 11.03 / y > 40 m  8.97
+  BEV+state, M=5, s2     ADE/minADE  1.77 | FDE/minFDE  3.73 | MR 0.753 | Top-1 FDE 10.18 | Top-1 FDE y <= 40 m 10.07 / y > 40 m 10.35
+  See eval_summary.py for sample standard deviations.
 
-[2] 生成 vs 筛选（R10_w5_s0，val）
-  A 全部 10 条                    minADE  1.39 | minFDE  2.71 | MR 0.616 | Top-1 FDE  9.74 | 越界率 0.067
-  按 p 取前 1 条                   minADE  4.18 | minFDE  9.74 | MR 0.916 | Top-1 FDE  9.74 | 越界率 0.051
-  按 p 取前 3 条                   minADE  2.65 | minFDE  5.93 | MR 0.780 | Top-1 FDE  9.74 | 越界率 0.056
-  按 p 取前 5 条                   minADE  2.01 | minFDE  4.31 | MR 0.692 | Top-1 FDE  9.74 | 越界率 0.062
-  B' 按 p' 取前 5 条 (λ=5.0)       minADE  1.98 | minFDE  4.25 | MR 0.688 | Top-1 FDE  9.70 | 越界率 0.013
-  随机 5 条（20 次平均）               minADE  2.16 | minFDE  4.71 | MR 0.801 | Top-1 FDE 10.23 | 越界率 0.067
-  Oracle 5（真值挑选）               minADE  1.39 | minFDE  2.71 | MR 0.616 | Top-1 FDE  2.71 | 越界率 0.060
+[2] Coverage vs ranking (R10_w5_s0, val)
+  All 10                       minADE  1.39 | minFDE  2.71 | MR 0.616 | Top-1 FDE  9.74 | ROR 0.067
+  Top 1 by p                   minADE  4.18 | minFDE  9.74 | MR 0.916 | Top-1 FDE  9.74 | ROR 0.051
+  Top 3 by p                   minADE  2.65 | minFDE  5.93 | MR 0.780 | Top-1 FDE  9.74 | ROR 0.056
+  Top 5 by p                   minADE  2.01 | minFDE  4.31 | MR 0.692 | Top-1 FDE  9.74 | ROR 0.062
+  B' top 5 by p' (λ=5.0)       minADE  1.98 | minFDE  4.25 | MR 0.688 | Top-1 FDE  9.75 | ROR 0.013
+  Random 5 (20 draws)          minADE  2.16 | minFDE  4.71 | MR 0.801 | Top-1 FDE 10.23 | ROR 0.067
+  Oracle 5                     minADE  1.39 | minFDE  2.71 | MR 0.616 | Top-1 FDE  2.71 | ROR 0.060
+  Top-5 misses: 6260. All ten missed: 5573. Lost in selection: 687.
+  Coverage: 89.0%, selection: 11.0%
+  Top-1 FDE minus best-of-ten FDE: 7.03 m
+  R5_w5: Top-1 FDE 9.33 vs minFDE 3.64, probability winner matches FDE winner: 27.7% (random 20%)
 
-  B 失败 6260 个样本：其中 5573 个（89.0%）即使保留全部 10 条也失败 → 生成/覆盖不足；687 个（11.0%）由筛选造成
-  MR：B 0.692 → A 0.616，其中 A 的 0.616 是 10 条都覆盖不到的部分
-  Top-1 FDE 9.74 vs 10 条中最好的 FDE 2.71 → 排序差距 7.03 m
-  R5_w5：Top-1 FDE 9.33 vs minFDE 3.64；最高概率那条恰好是 FDE 最小那条的比例 27.7%（随机 20%）
+[3] Miss analysis (R5_w5, val)
+  Mode minimizing peak error, MR = 0.741
+  Misses ending within 2 m: 11.8%
+  First crossing of 2 m (seconds): 1s:2.6%  2s:14.1%  3s:21.9%  4s:20.4%  5s:18.7%  6s:22.3%
+  Peak error (seconds): 1s:0.1%  2s:0.8%  3s:3.4%  4s:7.8%  5s:9.4%  6s:78.5%
+  Agent frame at peak error (n=6702): Along only > 2 m 57.7% | Across only > 2 m 16.6% | Both > 2 m 19.7% | Combined only 6.0% | Along dominates 70.3%
+  Path tangent at peak error (n=6702): Along only > 2 m 59.5% | Across only > 2 m 13.3% | Both > 2 m 21.2% | Combined only 6.0% | Along dominates 77.1%
+  Adjacent path-length gaps: median 6.68 m, fraction above 4 m 89.6%
+  True path length in range: 80.5%, MR 0.725
+  In-range misses (n=5272, path tangent): Along only 58.6% | Across only 15.1% | Both 19.4% | Combined only 6.9% | Endpoint OK, intermediate miss 12.6%
 
-[3] 失败样本拆解（R5_w5，val）
-  最佳候选的选取标准：最大点误差最小的那条（即决定 MR 的那条）。MR = 0.741
-  失败样本中：终点误差 ≤ 2 m、但中间某时刻 > 2 m 的占 11.8%
-  首次超过 2 m 的时刻分布（秒）：1s:2.6%  2s:14.1%  3s:21.9%  4s:20.4%  5s:18.7%  6s:22.3%
-  最大误差所在时刻（秒）：1s:0.1%  2s:0.8%  3s:3.4%  4s:7.8%  5s:9.4%  6s:78.5%
-  按车身坐标系拆分（最大误差时刻，失败样本 n=6702）：仅纵向 > 2 m 57.7% | 仅横向 > 2 m 16.6% | 两者都 > 2 m 19.7% | 两者都 ≤ 2 m 但合成 > 2 m 6.0% | 纵向绝对值更大 70.3%
-  按真实轨迹切线方向拆分（最大误差时刻，失败样本 n=6702）：仅纵向 > 2 m 59.5% | 仅横向 > 2 m 13.3% | 两者都 > 2 m 21.2% | 两者都 ≤ 2 m 但合成 > 2 m 6.0% | 纵向绝对值更大 77.1%
-  真实行驶距离落在候选范围内：80.5%，其中 MR 0.725
-  范围内的失败样本（n=5272，切线方向拆分）：仅纵向 58.6% | 仅横向 15.1% | 两者 19.4% | 仅合成 6.9% | 终点达标但中间失败 12.6%
-
-[4] BEV 视野覆盖（R5_w5，val；视野 x∈[-25,25], y∈[-10,40] 米）
-  预测点在视野外的比例：10.7%；至少有一个点在视野外的候选：36.8%
-  真实点在视野外的比例：12.2%；终点在视野外的样本：41.1%
-  → 栅格越界率只统计视野内的点；视野外的点无法判断，越界率是下界。
-  栅格越界率：全部候选 0.051；只看完全在视野内的候选 0.059
+[4] Raster coverage (R5_w5, val, x in [-25,25], y in [-10,40] m)
+  Outside raster: 10.7% of predicted points, 36.8% of candidates
+  Outside raster: 12.2% of true points, 41.1% of true endpoints
+  ROR ignores out-of-view points. See eval_map_offroad.py for a polygon check.
+  ROR: all candidates 0.051, fully visible candidates 0.059

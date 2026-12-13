@@ -1,10 +1,4 @@
-"""
-特征缓存：用冻结的 ResNet18 把每张 BEV 图压缩成 512 个特征，一次算好存到硬盘。
-之后训练只需要读特征、跑 head，速度快几十倍。
-
-在项目根目录（traj-prediction/）下运行：
-    python src/cache_features.py
-"""
+"""Cache frozen ImageNet ResNet18 features in prediction split order."""
 import os
 import time
 import numpy as np
@@ -31,12 +25,12 @@ def main():
     device = get_device()
     os.makedirs(OUT_DIR, exist_ok=True)
 
-    # 和训练时完全相同的 backbone：ImageNet 预训练权重，考试模式（BatchNorm 不变）
+    # Freeze batch normalization statistics during extraction.
     backbone = BEVNet().backbone.to(device).eval()
 
     for split in SPLITS:
         start = time.time()
-        # shuffle=False：保证特征的顺序和 futures、states 文件一一对应
+        # Preserve the row order shared by states, images and targets.
         loader = DataLoader(BEVDataset(DATA_DIR, split), batch_size=BATCH_SIZE, shuffle=False)
         feats = []
         with torch.no_grad():
@@ -45,7 +39,7 @@ def main():
                 feats.append(f.cpu().numpy().astype(np.float32))
         feats = np.concatenate(feats)
         np.save(os.path.join(OUT_DIR, f'{split}_feats.npy'), feats)
-        print(f'{split}: {feats.shape}，用时 {(time.time() - start) / 60:.1f} 分钟', flush=True)
+        print(f'{split}: {feats.shape}, elapsed {(time.time() - start) / 60:.1f} min', flush=True)
 
 
 if __name__ == '__main__':
